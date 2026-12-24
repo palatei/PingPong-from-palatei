@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import (
     AnswerCallbackQuery,
     EditMessageReplyMarkup,
@@ -49,6 +49,7 @@ class FakeSession(BaseSession):
         self.log: list[tuple[int, str]] = []
         self.alerts: list[str] = []
         self.broken_chats: set[int] = set()
+        self.callbacks_expired = False
 
     async def close(self):
         pass
@@ -83,6 +84,12 @@ class FakeSession(BaseSession):
             chat[method.message_id] = old.model_copy(update=update)
             return chat[method.message_id]
         if isinstance(method, AnswerCallbackQuery):
+            if self.callbacks_expired:
+                raise TelegramBadRequest(
+                    method=method,
+                    message="Bad Request: query is too old and response timeout expired "
+                    "or query ID is invalid",
+                )
             if method.text:
                 self.alerts.append(method.text)
             return True

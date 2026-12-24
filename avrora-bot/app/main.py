@@ -3,8 +3,10 @@ import contextlib
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.base import BaseEventIsolation, BaseStorage
 from aiogram.fsm.storage.redis import RedisEventIsolation, RedisStorage
+from aiogram.methods import AnswerCallbackQuery
 from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -42,12 +44,25 @@ def build_dispatcher(
     return dp
 
 
+async def ignore_expired_callback(make_request, bot, method):
+    """Кнопку нажали, пока бот был выключен: отвечать на нажатие поздно, но действие
+    (статус, карточка, сообщение клиенту) должно выполниться до конца."""
+    try:
+        return await make_request(bot, method)
+    except TelegramBadRequest as error:
+        if isinstance(method, AnswerCallbackQuery) and "query is too old" in error.message:
+            return True
+        raise
+
+
 def create_bot(settings: Settings, **kwargs) -> Bot:
-    return Bot(
+    bot = Bot(
         settings.bot_token.get_secret_value(),
         default=DefaultBotProperties(parse_mode="HTML"),
         **kwargs,
     )
+    bot.session.middleware(ignore_expired_callback)
+    return bot
 
 
 async def run() -> None:

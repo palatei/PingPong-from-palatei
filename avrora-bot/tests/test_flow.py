@@ -408,6 +408,20 @@ async def test_manager_statuses_price_and_notifications(world, sessions):
     assert log == ["new", "confirmed", "picked_up", "washing", "cancelled"]
 
 
+async def test_button_pressed_while_bot_was_down(world, sessions):
+    """Telegram уже не принимает ответ на нажатие, но само действие выполняется целиком."""
+    await start(world)
+    await fill(world, "2x3")
+    world.tg.callbacks_expired = True
+    await world.press(CLIENT, "r:confirm")
+    assert "№1 принята" in world.last(CLIENT)
+
+    await world.press(MANAGER, "o:st:1:new:confirmed", chat_id=GROUP)
+    assert (await orders(sessions))[0].status == "confirmed"
+    assert "подтверждён" in world.last(CLIENT)
+    world.find(GROUP, "o:st:1:confirmed:picked_up")  # карточка обновилась
+
+
 async def test_stranger_has_no_access(world, sessions):
     await make_order(world)
     card, data = world.find(GROUP, "o:st:")
