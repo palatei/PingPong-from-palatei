@@ -23,7 +23,9 @@ async def current_tariff(s: AsyncSession) -> TariffRow:
     return (await s.scalars(select(TariffRow).order_by(TariffRow.id.desc()).limit(1))).one()
 
 
-async def insert_order(s: AsyncSession, values: dict, carpets: list[tuple[int, int]]) -> int | None:
+async def insert_order(
+    s: AsyncSession, values: dict, carpets: list[tuple[int, int, str]]
+) -> int | None:
     """Возвращает id новой заявки или None, если черновик уже сохранён."""
     stmt = (
         insert(Order)
@@ -35,8 +37,8 @@ async def insert_order(s: AsyncSession, values: dict, carpets: list[tuple[int, i
     if order_id is None:
         return None
     s.add_all(
-        Carpet(order_id=order_id, position=i, length_cm=length, width_cm=width)
-        for i, (length, width) in enumerate(carpets, 1)
+        Carpet(order_id=order_id, position=i, length_cm=length, width_cm=width, category=category)
+        for i, (length, width, category) in enumerate(carpets, 1)
     )
     s.add(StatusLog(order_id=order_id, actor_id=values["telegram_id"], new_status="new"))
     return order_id

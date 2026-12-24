@@ -12,6 +12,7 @@ from app.bot.keyboards import inline
 from app.bot.states import Owner
 from app.domain import parsing
 from app.domain.pricing import (
+    CATEGORIES,
     CM2_PER_M2,
     Tariff,
     format_area,
@@ -19,23 +20,35 @@ from app.domain.pricing import (
     is_cheaper_above_threshold,
 )
 from app.services.tariffs import TariffService
+from app.texts import t
 
-PROMPTS = {
-    "price_per_m2": "Введите тариф за 1 м² в сумах (от 1 000 до 1 000 000).",
-    "min_price": "Введите минимальную стоимость заказа в сумах.",
-    "threshold_cm2": "Введите порог в м², до которого действует минимальная стоимость.",
+TITLES = {
+    **{f"rate:{c}": t("ru", f"kind_{c}") for c in CATEGORIES},
+    "big_rate": "Ставка большого ковра",
+    "big_threshold_cm2": "Порог большого ковра, м²",
+    "min_price": "Минимальная стоимость",
+    "threshold_cm2": "Порог минимальной стоимости, м²",
 }
+AREA_FIELDS = ("threshold_cm2", "big_threshold_cm2")
 
 
 def is_owner(event: Message | CallbackQuery, settings: config.Settings) -> bool:
     return event.from_user.id in settings.owner_ids
 
 
+def prompt(field: str) -> str:
+    if field in AREA_FIELDS:
+        return f"{TITLES[field]}: введите число от 1 до 1000."
+    if field == "min_price":
+        return f"{TITLES[field]}: введите сумму в сумах."
+    return f"{TITLES[field]}: введите ставку за 1 м² в сумах (от 1 000 до 1 000 000)."
+
+
 def parse_value(field: str, text: str) -> int:
-    if field == "price_per_m2":
-        return parsing.parse_money(text, minimum=1_000, maximum=1_000_000)
     if field == "min_price":
         return parsing.parse_money(text)
+    if field not in AREA_FIELDS:
+        return parsing.parse_money(text, minimum=1_000, maximum=1_000_000)
     try:
         meters = Decimal(text.strip().replace(",", "."))
     except InvalidOperation as e:
@@ -46,32 +59,26 @@ def parse_value(field: str, text: str) -> int:
 
 
 def describe(tariff: Tariff) -> str:
-    rate = f"{format_sum(tariff.price_per_m2)} сум" if tariff.price_per_m2 else "не задан"
     threshold = format_area(tariff.threshold_cm2)
+    rates = "\n".join(
+        f"• {TITLES[f'rate:{c}']}: <b>{format_sum(tariff.rates[c])}</b>" for c in CATEGORIES
+    )
     text = (
         "⚙️ <b>Тарифы</b>\n\n"
         f"До {threshold} м² включительно: <b>{format_sum(tariff.min_price)} сум</b>\n"
-        f"Больше {threshold} м²: вся площадь × тариф\n"
-        f"Тариф за 1 м²: <b>{rate}</b>"
+        f"Больше {threshold} м², сум за м²:\n{rates}\n\n"
+        f"Синтетика и шерсть, один ковёр больше {format_area(tariff.big_threshold_cm2)} м²: "
+        f"не дешевле <b>{format_sum(tariff.big_rate)}</b> за м²"
     )
-    if tariff.price_per_m2 is None:
-        text += (
-            f"\n\nПока тариф не задан, клиенты с площадью больше {threshold} м² "
-            "видят «уточнит менеджер»."
-        )
     if is_cheaper_above_threshold(tariff):
         text += (
-            f"\n\n⚠️ При таком тарифе заказ чуть больше {threshold} м² будет дешевле "
-            f"минимальной стоимости."
+            f"\n\n⚠️ При таких ставках заказ чуть больше {threshold} м² может выйти дешевле "
+            "минимальной стоимости."
         )
     return text
 
 
-MENU = inline(
-    [("Тариф за м²", "t:edit:price_per_m2")],
-    [("Минимальная стоимость", "t:edit:min_price")],
-    [("Порог, м²", "t:edit:threshold_cm2")],
-)
+MENU = inline(*[[(title, f"t:edit:{field}")] for field, title in TITLES.items()])
 
 
 def build_router() -> Router:
@@ -93,10 +100,12 @@ def build_router() -> Router:
     @router.callback_query(F.data.startswith("t:edit:"))
     async def edit(callback: CallbackQuery, state: FSMContext):
         await callback.answer()
-        field = callback.data.split(":")[2]
+        field = callback.data.split(":", 2)[2]
+        if field not in TITLES:
+            return
         await state.set_state(Owner.value)
         await state.update_data(tariff_field=field)
-        await callback.message.answer(PROMPTS[field] + "\n/cancel — отмена")
+        await callback.message.answer(prompt(field) + "\n/cancel — отмена")
 
     @router.message(Owner.value, Command("cancel"))
     @router.message(Owner.confirm, Command("cancel"))
@@ -110,15 +119,13 @@ def build_router() -> Router:
         try:
             number = parse_value(field, message.text)
         except parsing.InputError:
-            await message.answer("Не получилось. " + PROMPTS[field])
+            await message.answer("Не получилось. " + prompt(field))
             return
         await state.set_state(Owner.confirm)
         await state.update_data(tariff_value=number)
-        shown = (
-            f"{format_area(number)} м²" if field == "threshold_cm2" else f"{format_sum(number)} сум"
-        )
+        shown = f"{format_area(number)} м²" if field in AREA_FIELDS else f"{format_sum(number)} сум"
         await message.answer(
-            f"Сохранить новое значение: <b>{shown}</b>?",
+            f"{TITLES[field]}: сохранить <b>{shown}</b>?",
             reply_markup=inline([("✅ Сохранить", "t:save"), ("✖️ Отмена", "t:no")]),
         )
 

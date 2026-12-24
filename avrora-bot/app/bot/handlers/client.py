@@ -17,7 +17,13 @@ from app.bot import keyboards, views
 from app.bot.states import Form
 from app.db import repositories as repo
 from app.domain import parsing
-from app.domain.pricing import estimate_price, format_meters, total_area_cm2
+from app.domain.pricing import (
+    CATEGORIES,
+    UNKNOWN,
+    estimate_price,
+    format_meters,
+    format_sum,
+)
 from app.services.notifier import Notifier
 from app.services.orders import Draft, OrderService
 from app.services.tariffs import TariffService
@@ -26,7 +32,6 @@ from app.texts import CHOOSE_LANG, t
 log = logging.getLogger(__name__)
 SLOTS = ("morning", "afternoon", "any")
 NOON = 12
-DIMS_STATES = (Form.dims, Form.width, Form.cm)
 
 
 @dataclass
@@ -111,7 +116,7 @@ def pickup_valid(data: dict, settings: config.Settings) -> bool:
 
 async def quote(ctx: Ctx, carpets: list):
     tariff = await ctx.tariffs.current_or_none()
-    price = estimate_price(total_area_cm2(carpets), tariff) if tariff else None
+    price = estimate_price(carpets, tariff) if tariff else None
     return tariff, price
 
 
@@ -133,6 +138,17 @@ async def goto(ctx: Ctx, step) -> None:
             t(lang, "confirm_cm", size=size),
             keyboards.inline([(t(lang, "btn_yes_cm", size=size), "cm:yes")], nav),
         )
+    elif step == Form.kind:
+        tariff = await ctx.tariffs.current_or_none()
+        rows = []
+        for category in CATEGORIES:
+            label = t(lang, f"kind_{category}")
+            if tariff:
+                label += f" — {format_sum(tariff.rates[category])}"
+            rows.append([(label, f"kind:{category}")])
+        rows.append([(t(lang, f"kind_{UNKNOWN}"), f"kind:{UNKNOWN}")])
+        size = " × ".join(format_meters(x) for x in data["pending_sides"])
+        await ctx.show(t(lang, "ask_kind", size=size), keyboards.inline(*rows, nav))
     elif step == Form.carpets:
         tariff, price = await quote(ctx, carpets)
         await ctx.show(
@@ -197,7 +213,7 @@ async def go_back(ctx: Ctx) -> None:
     current = await ctx.state.get_state()
     data = await ctx.data()
     carpets, editing = data.get("carpets", []), data.get("editing")
-    if current in (Form.width.state, Form.cm.state):
+    if current in (Form.width.state, Form.cm.state, Form.kind.state):
         await goto(ctx, Form.dims)
     elif current == Form.dims.state:
         if carpets:
@@ -235,10 +251,9 @@ async def ask_cancel(ctx: Ctx) -> None:
     )
 
 
-async def add_carpet(ctx: Ctx, sides: list[int]) -> None:
-    carpets = (await ctx.data()).get("carpets", [])
-    await ctx.state.update_data(carpets=[*carpets, sides], suggestion=None, pending_length=None)
-    await goto(ctx, Form.carpets)
+async def ask_kind(ctx: Ctx, sides: list[int]) -> None:
+    await ctx.state.update_data(pending_sides=sides, suggestion=None, pending_length=None)
+    await goto(ctx, Form.kind)
 
 
 async def submit(ctx: Ctx) -> None:
@@ -251,7 +266,7 @@ async def submit(ctx: Ctx) -> None:
     carpets = [tuple(c) for c in data["carpets"]]
     try:
         tariff = await ctx.tariffs.current()
-        if estimate_price(total_area_cm2(carpets), tariff) != data.get("quoted_price"):
+        if estimate_price(carpets, tariff) != data.get("quoted_price"):
             await ctx.say(t(ctx.lang, "quote_changed"))
             await goto(ctx, Form.review)
             return
@@ -433,10 +448,21 @@ def build_router(sessions: async_sessionmaker[AsyncSession]) -> Router:
         await callback.answer()
         sides = (await ctx.data())["suggestion"]
         if len(sides) == 2:
-            await add_carpet(ctx, sides)
+            await ask_kind(ctx, sides)
         else:
             await ctx.state.update_data(pending_length=sides[0])
             await goto(ctx, Form.width)
+
+    @router.callback_query(Form.kind, F.data.startswith("kind:"), fresh)
+    async def kind_button(callback: CallbackQuery, ctx: Ctx):
+        await callback.answer()
+        category = callback.data.split(":")[1]
+        data = await ctx.data()
+        if category not in (*CATEGORIES, UNKNOWN):
+            return
+        carpet = [*data["pending_sides"], category]
+        await ctx.state.update_data(carpets=[*data.get("carpets", []), carpet], pending_sides=None)
+        await goto(ctx, Form.carpets)
 
     @router.callback_query(Form.carpets, F.data == "c:add", fresh)
     async def carpet_add(callback: CallbackQuery, ctx: Ctx):
@@ -578,7 +604,7 @@ def build_router(sessions: async_sessionmaker[AsyncSession]) -> Router:
             await ctx.state.update_data(pending_length=sides[0])
             await goto(ctx, Form.width)
         else:
-            await add_carpet(ctx, sides)
+            await ask_kind(ctx, sides)
 
     @router.message(Form.width, F.text)
     async def width_text(message: Message, ctx: Ctx):
@@ -599,7 +625,7 @@ def build_router(sessions: async_sessionmaker[AsyncSession]) -> Router:
         if len(sides) != 1:
             await ctx.error("one_side")
             return
-        await add_carpet(ctx, [(await ctx.data())["pending_length"], sides[0]])
+        await ask_kind(ctx, [(await ctx.data())["pending_length"], sides[0]])
 
     async def take_text(message: Message, ctx: Ctx, parser, key: str, next_step):
         try:
@@ -640,10 +666,11 @@ def build_router(sessions: async_sessionmaker[AsyncSession]) -> Router:
             except parsing.InputError:
                 sides = []
             if len(sides) == 2:
-                await add_carpet(ctx, sides)
+                await ask_kind(ctx, sides)
                 return
         await ctx.say(t(ctx.lang, "use_buttons"))
 
+    @router.message(Form.kind)
     @router.message(Form.day)
     @router.message(Form.slot)
     @router.message(Form.review)

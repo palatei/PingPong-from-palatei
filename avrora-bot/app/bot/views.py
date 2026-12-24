@@ -12,6 +12,7 @@ from app.domain.pricing import (
     format_area,
     format_meters,
     format_sum,
+    rate_for,
     total_area_cm2,
 )
 from app.domain.statuses import FINAL, NEXT, TITLES, Status
@@ -28,8 +29,20 @@ def carpet_lines(lang: str, carpets: list) -> list[str]:
             width=format_meters(width),
             area=format_area(length * width),
         )
-        for i, (length, width) in enumerate(carpets, 1)
+        for i, (length, width, *_) in enumerate(carpets, 1)
     ]
+
+
+def carpet_details(lang: str, carpets: list, tariff: Tariff | None) -> list[str]:
+    """Строки ковров с типом и ставкой."""
+    result = []
+    for line, (length, width, category) in zip(carpet_lines(lang, carpets), carpets, strict=True):
+        detail = t(lang, f"kind_{category}")
+        rate = rate_for(length * width, category, tariff) if tariff else None
+        if rate is not None:
+            detail += " · " + t(lang, "per_m2", rate=format_sum(rate))
+        result.append(f"{line}\n    <i>{detail}</i>")
+    return result
 
 
 def price_text(lang: str, area: int, price: int | None, tariff: Tariff | None) -> str:
@@ -47,7 +60,7 @@ def carpet_summary(lang: str, carpets: list, price: int | None, tariff: Tariff |
     return "\n".join(
         [
             t(lang, "carpets_title"),
-            *carpet_lines(lang, carpets),
+            *carpet_details(lang, carpets, tariff),
             "",
             t(lang, "total_area", area=format_area(area)),
             price_text(lang, area, price, tariff),
@@ -90,7 +103,11 @@ def card(order: Order) -> str:
         price = f"💰 Предварительно: <b>{format_sum(order.estimated_price)} сум</b>"
     else:
         price = "💰 Цена: <b>⚠️ требует уточнения</b>"
-    carpets = carpet_lines("ru", [(c.length_cm, c.width_cm) for c in order.carpets])
+    carpets = carpet_details(
+        "ru",
+        [(c.length_cm, c.width_cm, c.category) for c in order.carpets],
+        order.tariff,
+    )
     return "\n".join(
         [
             f"<b>Заявка №{order.id}</b> — {TITLES[Status(order.status)]}",

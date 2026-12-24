@@ -15,6 +15,20 @@ from tests.fake_telegram import FakeSession, World
 DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://avrora:avrora@localhost/avrora_test"
 )
+PRICE_LIST = dict(
+    threshold_cm2=150_000,
+    min_price=225_000,
+    rates={
+        "synthetic": 15_000,
+        "wool": 17_000,
+        "silk": 20_000,
+        "odor": 18_000,
+        "express": 20_000,
+        "premium": 25_000,
+    },
+    big_threshold_cm2=200_000,
+    big_rate=18_000,
+)
 CLIENT, MANAGER, OWNER, STRANGER, GROUP = 111, 222, 333, 444, -100500
 NOW = datetime(2026, 3, 10, 9, 0, tzinfo=config.TZ)
 
@@ -50,7 +64,7 @@ async def sessions():
         await connection.run_sync(Base.metadata.create_all)
     maker = create_sessionmaker(engine)
     async with maker.begin() as s:
-        s.add(TariffRow(threshold_cm2=150_000, min_price=225_000, price_per_m2=None))
+        s.add(TariffRow(**PRICE_LIST))
     yield maker
     await engine.dispose()
 

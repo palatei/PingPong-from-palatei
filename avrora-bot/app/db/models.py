@@ -2,6 +2,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, String, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -24,7 +25,9 @@ class TariffRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     threshold_cm2: Mapped[int]
     min_price: Mapped[int]
-    price_per_m2: Mapped[int | None]
+    rates: Mapped[dict[str, int]] = mapped_column(JSONB)
+    big_threshold_cm2: Mapped[int]
+    big_rate: Mapped[int]
     created_by: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
@@ -52,6 +55,7 @@ class Order(Base):
     manager_chat_id: Mapped[int | None] = mapped_column(BigInteger)
     manager_message_id: Mapped[int | None] = mapped_column(BigInteger)
 
+    tariff: Mapped[TariffRow] = relationship(lazy="selectin")
     carpets: Mapped[list["Carpet"]] = relationship(order_by="Carpet.position", lazy="selectin")
 
 
@@ -64,6 +68,7 @@ class Carpet(Base):
     position: Mapped[int]
     length_cm: Mapped[int]
     width_cm: Mapped[int]
+    category: Mapped[str] = mapped_column(String(12))
 
 
 class StatusLog(Base):

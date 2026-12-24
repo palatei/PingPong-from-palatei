@@ -20,7 +20,7 @@ class Draft:
     address: str
     pickup_date: date
     pickup_slot: str
-    carpets: list[tuple[int, int]]
+    carpets: list[tuple[int, int, str]]
 
 
 class OrderService:
@@ -41,7 +41,7 @@ class OrderService:
             "pickup_slot": draft.pickup_slot,
             "area_cm2": area,
             "tariff_id": tariff.id,
-            "estimated_price": estimate_price(area, tariff),
+            "estimated_price": estimate_price(draft.carpets, tariff),
             "status": Status.NEW,
         }
         async with self._sessions.begin() as s:

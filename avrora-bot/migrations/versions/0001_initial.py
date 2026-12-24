@@ -1,4 +1,4 @@
-"""Начальная схема и тариф по умолчанию (цена за м² не задана).
+"""Начальная схема и тарифы из прайса.
 
 Revision ID: 0001
 Revises:
@@ -6,6 +6,7 @@ Revises:
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "0001"
 down_revision = None
@@ -23,7 +24,9 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column("threshold_cm2", sa.Integer, nullable=False),
         sa.Column("min_price", sa.Integer, nullable=False),
-        sa.Column("price_per_m2", sa.Integer),
+        sa.Column("rates", JSONB, nullable=False),
+        sa.Column("big_threshold_cm2", sa.Integer, nullable=False),
+        sa.Column("big_rate", sa.Integer, nullable=False),
         sa.Column("created_by", sa.BigInteger),
         sa.Column("created_at", sa.DateTime, server_default=now, nullable=False),
     )
@@ -62,6 +65,7 @@ def upgrade() -> None:
         sa.Column("position", sa.Integer, nullable=False),
         sa.Column("length_cm", sa.Integer, nullable=False),
         sa.Column("width_cm", sa.Integer, nullable=False),
+        sa.Column("category", sa.String(12), nullable=False),
         sa.CheckConstraint("length_cm > 0 AND width_cm > 0", name="sides_positive"),
     )
     op.create_table(
@@ -79,7 +83,26 @@ def upgrade() -> None:
         sa.Column("new_status", sa.String(12), nullable=False),
         sa.Column("created_at", sa.DateTime, server_default=now, nullable=False),
     )
-    op.bulk_insert(tariffs, [{"threshold_cm2": 150_000, "min_price": 225_000}])
+    # Прайс AVRORA; владелец меняет значения командой /tariff.
+    op.bulk_insert(
+        tariffs,
+        [
+            {
+                "threshold_cm2": 150_000,
+                "min_price": 225_000,
+                "rates": {
+                    "synthetic": 15_000,
+                    "wool": 17_000,
+                    "silk": 20_000,
+                    "odor": 18_000,
+                    "express": 20_000,
+                    "premium": 25_000,
+                },
+                "big_threshold_cm2": 200_000,
+                "big_rate": 18_000,
+            }
+        ],
+    )
 
 
 def downgrade() -> None:

@@ -5,6 +5,7 @@ class Form(StatesGroup):
     dims = State()
     width = State()
     cm = State()
+    kind = State()
     carpets = State()
     name = State()
     phone = State()

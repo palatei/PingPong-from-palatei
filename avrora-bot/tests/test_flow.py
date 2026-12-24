@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from app.db.models import Order, StatusLog, TariffRow
 from app.db.session import create_engine, create_sessionmaker
 from app.logs import SafeFormatter
-from tests.conftest import CLIENT, GROUP, MANAGER, NOW, OWNER, STRANGER
+from tests.conftest import CLIENT, GROUP, MANAGER, NOW, OWNER, PRICE_LIST, STRANGER
 
 
 async def start(w, lang="ru", user=CLIENT):
@@ -21,12 +21,17 @@ async def start(w, lang="ru", user=CLIENT):
     await w.press(user, "menu:order")
 
 
-async def fill(w, *carpets, user=CLIENT):
+async def add(w, size, kind="synthetic", user=CLIENT):
+    await w.send(user, size)
+    await w.press(user, f"kind:{kind}")
+
+
+async def fill(w, *carpets, kind="synthetic", user=CLIENT):
     """От первого ковра до сводки."""
     for i, size in enumerate(carpets):
         if i:
             await w.press(user, "c:add")
-        await w.send(user, size)
+        await add(w, size, kind, user)
     await w.press(user, "c:next")
     await w.send(user, "Алишер")
     await w.send(user, "90 123 45 67")
@@ -40,9 +45,11 @@ async def orders(sessions):
         return list(await s.scalars(select(Order).order_by(Order.id)))
 
 
-async def set_rate(sessions, rate):
+async def set_rate(sessions, category, rate):
     async with sessions.begin() as s:
-        s.add(TariffRow(threshold_cm2=150_000, min_price=225_000, price_per_m2=rate))
+        values = dict(PRICE_LIST)
+        values["rates"] = {**values["rates"], category: rate}
+        s.add(TariffRow(**values))
 
 
 async def test_full_order_several_carpets(world, sessions):
@@ -86,26 +93,41 @@ async def test_uzbek_order_and_language_is_remembered(world, sessions):
 
 
 @pytest.mark.parametrize(
-    "carpet, area, price",
-    [("2,99x5", "14,95", 225_000), ("3x5", "15", 225_000), ("4x5", "20", 400_000)],
+    "carpet, kind, area, price",
+    [
+        ("2x5", "premium", "10", "225 000"),
+        ("3x5", "wool", "15", "225 000"),
+        ("4x4", "wool", "16", "272 000"),
+        ("5x5", "synthetic", "25", "450 000"),
+    ],
 )
-async def test_boundaries_in_bot(world, sessions, carpet, area, price):
-    await set_rate(sessions, 20_000)  # тестовое значение
+async def test_prices_in_bot(world, carpet, kind, area, price):
     await start(world)
-    await world.send(CLIENT, carpet)
-    assert f"{area} м²" in world.last(CLIENT)
-    assert f"{price:,} сум".replace(",", " ") in world.last(CLIENT)
+    await add(world, carpet, kind)
+    assert f"{area} м²" in world.last(CLIENT) and f"{price} сум" in world.last(CLIENT)
 
 
-async def test_no_rate_means_no_invented_price(world, sessions):
+async def test_unknown_kind_means_no_invented_price(world, sessions):
     await start(world)
-    await fill(world, "4x5")
+    await fill(world, "4x5", kind="unknown")
     assert "уточнит менеджер" in world.last(CLIENT)
     assert "225 000" not in world.last(CLIENT)
     await world.press(CLIENT, "r:confirm")
     (order,) = await orders(sessions)
     assert order.estimated_price is None
     assert "требует уточнения" in world.last(GROUP)
+
+
+async def test_kind_step(world):
+    await start(world)
+    await world.send(CLIENT, "4x4")
+    assert "kind:premium" in world.buttons(CLIENT)
+    await world.send(CLIENT, "шерсть")
+    assert "кнопок" in world.last(CLIENT)
+    await world.press(CLIENT, "nav:back")
+    assert "Ковёр №1" in world.last(CLIENT)
+    await add(world, "4x4", "wool")
+    assert "Шерсть" in world.last(CLIENT) and "17 000 сум/м²" in world.last(CLIENT)
 
 
 async def test_dimension_steps_and_bad_input(world):
@@ -124,14 +146,15 @@ async def test_dimension_steps_and_bad_input(world):
     await world.send(CLIENT, "250x300")
     assert "2,5 × 3 м" in world.last(CLIENT)
     await world.press(CLIENT, "cm:yes")
+    await world.press(CLIENT, "kind:synthetic")
     assert "7,5 м²" in world.last(CLIENT)
 
     await world.press(CLIENT, "c:add")
     await world.send(CLIENT, "2")
     assert "ширину" in world.last(CLIENT)
-    await world.send(CLIENT, "2x3")
+    await add(world, "2x3")
     assert "только ширину" in world.last(CLIENT)
-    await world.send(CLIENT, "1,5")
+    await add(world, "1,5")
     assert "10,5 м²" in world.last(CLIENT)
 
     await world.press(CLIENT, "c:next")
@@ -153,8 +176,8 @@ async def test_dimension_steps_and_bad_input(world):
 
 async def test_remove_carpet(world):
     await start(world)
-    await world.send(CLIENT, "2x3")
-    await world.send(CLIENT, "3x3")  # следующий ковёр можно прислать без кнопки
+    await add(world, "2x3")
+    await add(world, "3x3")  # следующий ковёр можно прислать без кнопки
     assert "15 м²" in world.last(CLIENT)
     await world.press(CLIENT, "c:remove")
     await world.press(CLIENT, "c:del:0")
@@ -202,7 +225,7 @@ async def test_edit_every_field(world, sessions):
     await world.press(CLIENT, "slot:afternoon")
     await edit("carpets")
     await world.press(CLIENT, "c:add")
-    await world.send(CLIENT, "1x1")
+    await add(world, "1x1")
     await world.press(CLIENT, "c:next")
     review = world.last(CLIENT)
     for part in ("+998930000001", "Мирабад", "10.03.2026", "7 м²", "Проверьте"):
@@ -214,7 +237,7 @@ async def test_edit_every_field(world, sessions):
 
 async def test_cancel(world, sessions):
     await start(world)
-    await world.send(CLIENT, "2x3")
+    await add(world, "2x3")
     await world.press(CLIENT, "nav:cancel")
     await world.press(CLIENT, "x:no")
     assert "Ваши ковры" in world.last(CLIENT)
@@ -226,7 +249,7 @@ async def test_cancel(world, sessions):
 
 async def test_stale_buttons_do_nothing(world):
     await start(world)
-    await world.send(CLIENT, "2x3")
+    await add(world, "2x3")
     old, data = world.find(CLIENT, "c:add")
     await world.press(CLIENT, "c:next")
     count = len(world.texts(CLIENT))
@@ -268,7 +291,7 @@ async def test_same_draft_is_saved_once_by_database(world, sessions):
         "addr 1",
         date(2026, 3, 11),
         "any",
-        [(200, 300)],
+        [(200, 300, "synthetic")],
     )
     results = await asyncio.gather(*(service.submit(draft, tariff) for _ in range(5)))
     assert sorted(created for _, created in results) == [False] * 4 + [True]
@@ -301,7 +324,8 @@ async def test_database_down_then_back(world, sessions, caplog):
 async def test_price_change_before_confirm_is_shown_first(world, sessions):
     await start(world)
     await fill(world, "4x5")
-    await set_rate(sessions, 20_000)
+    assert "300 000" in world.last(CLIENT)
+    await set_rate(sessions, "synthetic", 20_000)
     await world.press(CLIENT, "r:confirm")
     assert "Стоимость обновилась" in world.texts(CLIENT)[-2]
     assert "400 000" in world.last(CLIENT)
@@ -322,7 +346,7 @@ async def test_expired_pickup_time_is_asked_again(world, sessions, clock):
 async def test_today_morning_hidden_after_noon_and_cutoff(world, clock, settings):
     clock["now"] = NOW.replace(hour=13)
     await start(world)
-    await world.send(CLIENT, "2x3")
+    await add(world, "2x3")
     await world.press(CLIENT, "c:next")
     await world.press(CLIENT, "name:tg")
     await world.send(CLIENT, "90 123 45 67")
@@ -400,7 +424,7 @@ async def test_stranger_has_no_access(world, sessions):
     await world.send(MANAGER, "/admin")
     assert "t:show" not in world.buttons(MANAGER)
     message, _ = world.find(MANAGER, "a:new")
-    await world.feed(callback_query=world.callback(MANAGER, message, "t:edit:price_per_m2"))
+    await world.feed(callback_query=world.callback(MANAGER, message, "t:edit:rate:wool"))
     assert world.tg.alerts[-1] == "Нет доступа"
 
 
@@ -423,15 +447,23 @@ async def test_search(world):
 
 async def test_owner_sets_tariff(world):
     await world.send(OWNER, "/tariff")
-    assert "не задан" in world.last(OWNER)
-    await world.press(OWNER, "t:edit:price_per_m2")
+    assert "Premium-стирка: <b>25 000</b>" in world.last(OWNER)
+    await world.press(OWNER, "t:edit:rate:wool")
     await world.send(OWNER, "abc")
     assert "Не получилось" in world.last(OWNER)
     await world.send(OWNER, "14 000")
     await world.press(OWNER, "t:save")
     card = list(world.tg.messages[OWNER].values())
     assert any("14 000" in m.text and "⚠️" in m.text for m in card)
-    assert (await world.dp["tariffs"].current()).price_per_m2 == 14_000
+    tariff = await world.dp["tariffs"].current()
+    assert tariff.rates["wool"] == 14_000 and tariff.rates["premium"] == 25_000
+
+    for field, text, expected in [("big_rate", "19 000", 19_000), ("min_price", "240000", 240_000)]:
+        await world.send(OWNER, "/tariff")
+        await world.press(OWNER, f"t:edit:{field}")
+        await world.send(OWNER, text)
+        await world.press(OWNER, "t:save")
+        assert getattr(await world.dp["tariffs"].current(), field) == expected
 
     await world.send(OWNER, "/tariff")
     await world.press(OWNER, "t:edit:threshold_cm2")
@@ -465,7 +497,7 @@ async def test_unexpected_error_is_explained(world):
 
 async def test_language_switch_mid_order_keeps_draft(world):
     await start(world)
-    await world.send(CLIENT, "2x3")
+    await add(world, "2x3")
     await world.send(CLIENT, "/language")
     await world.press(CLIENT, "lang:uz")
     assert "Gilamlaringiz" in world.last(CLIENT) and "6 m²" in world.last(CLIENT)
